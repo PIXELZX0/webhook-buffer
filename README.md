@@ -24,7 +24,7 @@ webhook-buffer sits between the sender and your services to close that gap:
 - **Async runtime**: [Tokio](https://tokio.rs/), with a small fixed worker pool since the workload is almost entirely I/O-bound
 - **HTTP server**: [axum](https://github.com/tokio-rs/axum) for the webhook receiver, admin API, and panel
 - **HTTP client**: [reqwest](https://github.com/seanmonstar/reqwest) with rustls (HTTP/1.1 and HTTP/2) for forwarding to destinations
-- **Storage**: SQLite via [rusqlite](https://github.com/rusqlite/rusqlite) (bundled), in WAL mode with `synchronous = FULL` so accepted webhooks are durable
+- **Storage**: SQLite via [rusqlite](https://github.com/rusqlite/rusqlite) (bundled), in WAL mode, owned by a single dedicated thread. Accepted webhooks and admin changes are committed with `synchronous = FULL` so they survive power loss; frequent delivery-state updates use `synchronous = NORMAL` to avoid an fsync per delivery
 - **Serialization**: serde / serde_json
 - **Logging**: tracing / tracing-subscriber (filtered with `RUST_LOG`)
 - **Web panel**: a single dependency-free HTML/CSS/JS page embedded in the binary with `include_str!`
@@ -120,7 +120,7 @@ If you can't modify the destination server, pressing the "Mark alive" button in 
 - **Recent webhooks**: List of received webhooks. Click one to see its headers, body, and per-destination delivery results (attempts, response code, error), and to resend it to all destinations.
 - **Retry queue**: Deliveries not yet completed (waiting to retry, held because the destination is unreachable, failed after exceeding retries). You can retry or discard them.
 
-When a destination is disabled, new webhooks are not sent to it, and deliveries already queued for it are paused until it is re-enabled.
+When a destination is disabled, new webhooks are not sent to it, and deliveries already queued for it are paused until it is re-enabled. When it is re-enabled, the paused deliveries are sent right away.
 
 The API used by the panel lives under `/api` and requires an `Authorization: Bearer {ADMIN_TOKEN}` header.
 
@@ -157,6 +157,7 @@ curl -X POST localhost:8080/api/endpoints/1/destinations -H "Authorization: Bear
 - The unreachable state is cleared only by a recovery notification or the panel's "Mark alive". The buffer does not re-check on its own.
 - Attempts with no response do not count toward the retry limit.
 - Webhooks to the same destination are sent concurrently, so they may arrive in a different order than they were received.
-- If the buffer server dies mid-delivery, the same webhook may be sent again after restart (at-least-once delivery).
+- If the buffer server dies mid-delivery, the same webhook may be sent again after restart (at-least-once delivery). After a power loss, the delivery results of the last moments may also be lost, and those webhooks are sent again; accepted webhooks themselves are never lost.
+- Connections that send no request within 30 seconds, including idle keep-alive connections, are closed. A webhook upload that stalls for 30 seconds is aborted with `408`, and a body declared larger than `MAX_BODY_BYTES` is rejected with `413` before it is read.
 - Redirects (3xx) are not followed and are treated as failures.
 - The `TARGET_URL` setting from earlier versions has been removed. Create endpoints and destinations from the panel instead.

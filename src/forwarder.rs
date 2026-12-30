@@ -3,10 +3,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use reqwest::{
-    Client, Method,
-    header::{HeaderMap, HeaderName, HeaderValue},
-};
+use reqwest::{Client, Method};
 
 use crate::store::Webhook;
 
@@ -24,10 +21,6 @@ const SKIP_HEADERS: &[&str] = &[
     "transfer-encoding",
     "upgrade",
 ];
-
-fn should_forward_header(name: &str) -> bool {
-    !SKIP_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h))
-}
 
 /// 전달 실패 사유. 목적지가 응답했다면 그 상태 코드도 담는다.
 #[derive(Debug)]
@@ -65,17 +58,10 @@ impl Forwarder {
             .map_err(|e| fail(None, format!("invalid method {}: {e}", webhook.method)))?;
         let url = build_url(destination, &webhook.path_and_query);
 
-        let mut headers = HeaderMap::new();
-        for (name, value) in &webhook.headers {
-            if !should_forward_header(name) {
-                continue;
-            }
-            if let (Ok(name), Ok(value)) = (
-                HeaderName::from_bytes(name.as_bytes()),
-                HeaderValue::from_bytes(value),
-            ) {
-                headers.append(name, value);
-            }
+        // 헤더는 웹훅을 읽을 때 한 번 풀어 두었다. 값은 참조 카운트로 나눠 쓰므로 복사가 싸다.
+        let mut headers = webhook.headers.clone();
+        for name in SKIP_HEADERS {
+            headers.remove(*name);
         }
 
         let resp = self

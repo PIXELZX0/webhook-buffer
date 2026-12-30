@@ -50,23 +50,22 @@ impl Worker {
                 .expect("semaphore closed");
             let limit = 1 + permits.available_permits();
             let now = now_ms();
-            let jobs = match self
+            // 자러 갈지, 간다면 언제 깰지. 다 채워 가져왔으면 바로 다음 것을 가져오러 간다.
+            let (jobs, sleep_until) = match self
                 .store
                 .claim_due(now, limit, now + self.lease.as_millis() as i64)
                 .await
             {
-                Ok(jobs) => jobs,
+                Ok(claimed) => {
+                    // 달라는 만큼 다 못 받았으면 지금 보낼 것은 다 가져온 것이다.
+                    let drained = claimed.jobs.len() < limit;
+                    (claimed.jobs, drained.then_some(claimed.next_due))
+                }
                 Err(e) => {
                     warn!("failed to fetch delivery jobs: {e:#}");
-                    Vec::new()
+                    (Vec::new(), Some(Some(now_ms() + 1000)))
                 }
             };
-
-            if jobs.is_empty() {
-                drop(first);
-                self.sleep_until_next().await;
-                continue;
-            }
 
             let mut first = Some(first);
             for job in jobs {
@@ -80,25 +79,29 @@ impl Worker {
                 };
                 let worker = self.clone();
                 tokio::spawn(async move {
-                    worker.deliver(job).await;
+                    let rescheduled = worker.deliver(job).await;
                     drop(permit);
-                    // 실패한 작업의 다음 시도 시각이 바뀌었을 수 있으니 다시 계산하게 깨운다.
-                    worker.wake.notify_one();
+                    // 재시도 시각이 새로 잡혔으면 지금 자고 있는 시간보다 이를 수 있으니 다시 계산하게 깨운다.
+                    if rescheduled {
+                        worker.wake.notify_one();
+                    }
                 });
+            }
+            drop(first);
+
+            if let Some(next_due) = sleep_until {
+                self.sleep_until(next_due).await;
             }
         }
     }
 
-    async fn sleep_until_next(&self) {
-        let sleep_for = match self.store.next_due().await {
-            Ok(Some(at)) => Duration::from_millis((at - now_ms()).max(0) as u64).min(MAX_IDLE),
-            Ok(None) => MAX_IDLE,
-            Err(e) => {
-                warn!("failed to look up next delivery time: {e:#}");
-                Duration::from_secs(1)
-            }
+    /// 다음으로 보낼 시각까지(없으면 `MAX_IDLE` 동안) 자다가, 새로 보낼 것이 생기면 깬다.
+    async fn sleep_until(&self, next_due: Option<i64>) {
+        let sleep_for = match next_due {
+            Some(at) => Duration::from_millis((at - now_ms()).max(0) as u64).min(MAX_IDLE),
+            None => MAX_IDLE,
         };
-        // 이미 보낼 시각이 된 작업이 있는데 자리가 없어서 못 가져온 경우가 아니라면 잠깐 쉰다.
+        // 그새 보낼 시각이 된 작업이 있어도 너무 바쁘게 돌지 않도록 아주 잠깐은 쉰다.
         let sleep_for = sleep_for.max(Duration::from_millis(10));
         tokio::select! {
             _ = tokio::time::sleep(sleep_for) => {}
@@ -106,8 +109,10 @@ impl Worker {
         }
     }
 
-    async fn deliver(&self, job: Job) {
+    /// 한 번 보내 보고 결과를 남긴다. 재시도 시각을 새로 잡았으면 `true`.
+    async fn deliver(&self, job: Job) -> bool {
         let attempts = job.attempts + 1;
+        let mut rescheduled = false;
         let result = match self.forwarder.send(&job.url, &job.webhook).await {
             Ok(status) => {
                 if attempts > 1 {
@@ -160,6 +165,7 @@ impl Worker {
                             delay.as_secs_f32(),
                             err.message
                         );
+                        rescheduled = true;
                         Some(now_ms() + delay.as_millis() as i64)
                     }
                 };
@@ -182,6 +188,7 @@ impl Worker {
                 "failed to save delivery state: {e:#}"
             );
         }
+        rescheduled
     }
 }
 

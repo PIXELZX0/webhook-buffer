@@ -237,8 +237,18 @@ async fn list_events(State(s): State<AppState>, Query(q): Query<EventQuery>) -> 
     ok(s.store.list_events(q.endpoint_id, q.before, limit).await?)
 }
 
-async fn get_event(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult {
-    match s.store.get_event(id).await? {
+#[derive(Deserialize)]
+struct EventDetailQuery {
+    /// `false`면 헤더와 본문은 빼고 요약과 전달 상태만 준다. 패널이 열어 둔 웹훅을 새로고침할 때 쓴다.
+    body: Option<bool>,
+}
+
+async fn get_event(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<EventDetailQuery>,
+) -> ApiResult {
+    match s.store.get_event(id, q.body.unwrap_or(true)).await? {
         Some(event) => ok(event),
         None => Err(ApiError::not_found()),
     }

@@ -331,7 +331,8 @@ async function refresh() {
   renderStats(stats);
   if (currentTab === 'events') await loadEvents();
   if (currentTab === 'queue') await loadQueue();
-  if (openEventId && $('#event-dialog').open) await loadEventDetail(openEventId);
+  // 열어 둔 웹훅은 전달 상태만 새로 받는다. 본문은 바뀌지 않고 클 수 있다.
+  if (openEventId && $('#event-dialog').open) await loadEventDetail(openEventId, false);
 }
 
 function renderStats(s) {
@@ -541,14 +542,16 @@ async function openEvent(id) {
   } catch (e) { toast(e.message); }
 }
 
-async function loadEventDetail(id) {
-  const e = await api(`/events/${id}`);
+async function loadEventDetail(id, withBody = true) {
+  const e = await api(`/events/${id}` + (withBody ? '' : '?body=false'));
   $('#ev-title').textContent = `Webhook #${e.id} · ${e.endpoint_name}`;
   $('#ev-meta').textContent = `${e.method} ${e.path || '/'} · ${new Date(e.received_at).toLocaleString('ko-KR')} · ${fmtSize(e.body_size)}`;
-  $('#ev-headers').textContent = e.headers.map(([k, v]) => `${k}: ${v}`).join('\n') || '(none)';
-  let body = e.body;
-  try { body = JSON.stringify(JSON.parse(body), null, 2); } catch {}
-  $('#ev-body').textContent = body || '(empty)';
+  if (withBody) {
+    $('#ev-headers').textContent = e.headers.map(([k, v]) => `${k}: ${v}`).join('\n') || '(none)';
+    let body = e.body;
+    try { body = JSON.stringify(JSON.parse(body), null, 2); } catch {}
+    $('#ev-body').textContent = body || '(empty)';
+  }
   $('#ev-deliveries').innerHTML = e.deliveries.length === 0
     ? '<tr><td colspan="5" class="empty">There were no destinations to deliver to</td></tr>'
     : e.deliveries.map((d) => `

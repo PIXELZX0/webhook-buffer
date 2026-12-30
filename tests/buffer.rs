@@ -213,6 +213,29 @@ async fn fans_out_to_every_destination_and_retries_failures() {
     let stats = buffer.stats().await;
     assert_eq!(stats["events_24h"], 1);
     assert_eq!(stats["delivered_24h"], 2);
+
+    // 패널이 열어 둔 웹훅을 새로고침할 때는 본문 없이 전달 상태만 받는다
+    let events = buffer.api(reqwest::Method::GET, "/events", None).await;
+    let id = events[0]["id"].as_i64().unwrap();
+    let full = buffer
+        .api(reqwest::Method::GET, &format!("/events/{id}"), None)
+        .await;
+    assert_eq!(full["body"], "payload");
+    assert!(
+        full["headers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["x-signature", "sha256=abc"]))
+    );
+    let light = buffer
+        .api(
+            reqwest::Method::GET,
+            &format!("/events/{id}?body=false"),
+            None,
+        )
+        .await;
+    assert_eq!(light["body"], Value::Null);
+    assert_eq!(light["deliveries"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]

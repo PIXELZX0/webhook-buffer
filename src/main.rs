@@ -11,8 +11,8 @@ use webhook_buffer::{config::Config, store::Store};
 
 /// 요청 처리 스레드 수. 웹훅 중계는 대부분 I/O 대기라서 CPU 코어 수만큼 띄울 필요가 없다.
 const WORKER_THREADS: usize = 2;
-/// DB 작업과 DNS 조회에 쓰는 블로킹 스레드 최대 수 (tokio 기본값은 512).
-/// SQLite 연결 하나를 Mutex로 나눠 쓰므로 DB 쪽은 많이 띄워도 락에서 기다리기만 한다.
+/// DNS 조회에 쓰는 블로킹 스레드 최대 수 (tokio 기본값은 512). DB는 전용 스레드 하나가 따로 맡는다.
+/// 쓰지 않는 스레드는 10초 뒤에 내려간다.
 const BLOCKING_THREADS: usize = 8;
 
 fn main() -> Result<ExitCode> {
